@@ -1,0 +1,48 @@
+services:
+  sr-llm-planner:
+    build: .
+    image: sr-llm-planner:latest
+    container_name: sr-llm-planner
+    environment:
+      SERVICE_PORT: ${SERVICE_PORT:-9000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      API_TOKEN: ${API_TOKEN:-yjunj-qwen-llm-demo}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://vllm:8000/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-EMPTY}
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5-7b-instruct}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-30}
+    ports:
+      - "${SERVICE_PORT:-9000}:${SERVICE_PORT:-9000}"
+    restart: unless-stopped
+
+  vllm:
+    profiles:
+      - llm
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    container_name: sr-llm-vllm
+    ipc: host
+    gpus: all
+    volumes:
+      - ${MODEL_HOST_DIR:-/home/yjunj/ai-llm/models}:/models:ro
+      - ${HF_CACHE_HOST_DIR:-./.cache/huggingface}:/root/.cache/huggingface
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      VLLM_LOGGING_LEVEL: ${VLLM_LOGGING_LEVEL:-INFO}
+    # 镜像默认 entrypoint 往往已是 `vllm serve`，若 command 里再写 `serve` 会变成双重子命令并报错。
+    entrypoint: ["vllm", "serve"]
+    command:
+      - /models/${VLLM_MODEL_SUBDIR:-Qwen2.5-7B-Instruct-AWQ}
+      - --served-model-name
+      - ${LLM_MODEL:-qwen2.5-7b-instruct}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --max-model-len
+      - ${VLLM_MAX_MODEL_LEN:-8192}
+      - --gpu-memory-utilization
+      # 11GB 级显卡在 WSL 上常有 ~100–200MB 被系统/驱动占用；0.90 易触发「空闲显存不足」
+      - ${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+    ports:
+      - "${VLLM_PORT:-8000}:8000"
+    restart: unless-stopped
