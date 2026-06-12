@@ -18,84 +18,123 @@
 - OS：Linux / WSL2（推荐 Ubuntu）
 - Docker + Docker Compose（v2）
 - NVIDIA 驱动可用，容器可见 GPU（`nvidia-container-toolkit`）
-- 建议显存：11GB+（AWQ 模型）
+- **建议显存：8GB+**（默认使用 Qwen2.5-3B-Instruct-AWQ，vLLM 进程约占用 5–7GB）
 
-## 3. 下载模型（宿主机）
+## 3. 快速部署（推荐）
 
-当前模型目录固定如下，可自行修改：
+### 3.1 下载模型（宿主机）
+
+默认使用 **Qwen2.5-3B-Instruct-AWQ**（约 2.6GB，中文 + JSON 规划足够，显存占用低）。
+
+模型目录可按本机路径调整，默认示例：
 
 ```text
-/home/yjunj/ai-llm/models
+/home/yjunj/ai-llm/models/Qwen2.5-3B-Instruct-AWQ/
 ```
 
-推荐使用以下模型目录名（与默认环境变量一致）：
-
-- `Qwen2.5-7B-Instruct`
-- `Qwen2.5-7B-Instruct-AWQ`
-
-可选下载方式（示例）：
-
-### 3.1 Hugging Face CLI（示例）
+**Hugging Face CLI（推荐）**
 
 ```bash
-pip install -U "huggingface_hub[cli]"
+pip install -U huggingface_hub
 mkdir -p /home/yjunj/ai-llm/models
 
-# 你可按实际仓库名下载到该目录，并保持子目录名与环境变量一致
-# hf download <repo_id> --local-dir /home/yjunj/ai-llm/models/Qwen2.5-7B-Instruct-AWQ
+hf download Qwen/Qwen2.5-3B-Instruct-AWQ \
+  --local-dir /home/yjunj/ai-llm/models/Qwen2.5-3B-Instruct-AWQ
 ```
 
-### 3.2 ModelScope（示例）
+**ModelScope（国内镜像，HF 较慢时）**
 
 ```bash
 pip install -U modelscope
 
-# python -c "from modelscope import snapshot_download; snapshot_download('<model_id>', local_dir='/home/yjunj/ai-llm/models/Qwen2.5-7B-Instruct-AWQ')"
+python -c "from modelscope import snapshot_download; snapshot_download('Qwen/Qwen2.5-3B-Instruct-AWQ', local_dir='/home/yjunj/ai-llm/models/Qwen2.5-3B-Instruct-AWQ')"
 ```
 
-说明：模型来源可按你们内部镜像源调整，关键是最终目录结构与 `.env` 匹配。
+说明：关键是最终目录名与 `.env` 中 `VLLM_MODEL_SUBDIR` 一致。
 
-## 4. 配置环境变量
-
-在项目根目录：
+### 3.2 配置环境变量
 
 ```bash
 cp .env.example .env
 ```
 
-重点检查以下项：
+按本机情况修改 `.env` 中以下项：
 
 ```env
-SERVICE_PORT=9000
-API_TOKEN=yjunj-qwen-llm-demo
+API_TOKEN=yjunj-qwen-llm-demo          # 软件侧 Bearer Token，自行更换
+LLM_MODEL=qwen2.5-3b-instruct
+LLM_TIMEOUT=60
 
-LLM_BASE_URL=http://vllm:8000/v1
-LLM_API_KEY=EMPTY
-LLM_MODEL=qwen2.5-7b-instruct
-LLM_TIMEOUT=30
-
-MODEL_HOST_DIR=/home/yjunj/ai-llm/models
-VLLM_MODEL_SUBDIR=Qwen2.5-7B-Instruct-AWQ
-VLLM_GPU_MEMORY_UTILIZATION=0.80
-VLLM_MAX_MODEL_LEN=8192
+MODEL_HOST_DIR=/home/yjunj/ai-llm/models   # 改成你的模型父目录
+VLLM_MODEL_SUBDIR=Qwen2.5-3B-Instruct-AWQ
+VLLM_MAX_MODEL_LEN=4096
+VLLM_GPU_MEMORY_UTILIZATION=0.24       # 24GB 卡约 6GB 占用；见下方调参说明
+VLLM_QUANTIZATION=awq
+CUDA_VISIBLE_DEVICES=0                 # 多卡时指定空闲 GPU
 ```
 
-如果启动报显存不足，优先调小：
-
-- `VLLM_GPU_MEMORY_UTILIZATION=0.75~0.85`
-- 必要时 `VLLM_MAX_MODEL_LEN=4096`
-
-## 5. 启动服务
+### 3.3 启动
 
 ```bash
 docker compose --profile llm up -d --build
 docker compose --profile llm ps
 ```
 
-应看到：
+应看到两个容器均为 `Up`：
 
-- `sr-llm-planner` `Up`（9000）
-- `sr-llm-vllm` `Up`（8000）
+- `sr-llm-planner`（9000）
+- `sr-llm-vllm`（8000）
+
+vLLM 首次加载约 1–2 分钟，日志出现 `Application startup complete` 后可调用。
+
+### 3.4 显存调参
+
+`VLLM_GPU_MEMORY_UTILIZATION` 控制 vLLM 进程在 `nvidia-smi` 中的显存占用（非仅模型权重）：
+
+| 场景 | 建议值 |
+|------|--------|
+| 24GB 卡，目标 5–7GB 占用 | `0.22` ~ `0.28` |
+| 12GB 卡 | `0.50` ~ `0.70` |
+| 8GB 卡 | `0.80` ~ `0.90`，必要时 `VLLM_MAX_MODEL_LEN=2048` |
+
+若启动报 `No available memory for the cache blocks`，**调高**该值；若占用过高，**调低**该值后 `docker compose --profile llm up -d vllm` 重启。
+
+## 4. 备选模型
+
+如需更高规划质量，可换 7B AWQ（显存约 11GB+）：
+
+```bash
+hf download Qwen/Qwen2.5-7B-Instruct-AWQ \
+  --local-dir /home/yjunj/ai-llm/models/Qwen2.5-7B-Instruct-AWQ
+```
+
+对应 `.env` 修改：
+
+```env
+LLM_MODEL=qwen2.5-7b-instruct
+VLLM_MODEL_SUBDIR=Qwen2.5-7B-Instruct-AWQ
+VLLM_GPU_MEMORY_UTILIZATION=0.80
+VLLM_MAX_MODEL_LEN=8192
+```
+
+## 5. 配置环境变量（详细说明）
+
+完整变量见 [`.env.example`](.env.example)。除上文重点项外：
+
+```env
+SERVICE_PORT=9000
+LLM_BASE_URL=http://vllm:8000/v1    # compose 内网地址，勿改
+LLM_API_KEY=EMPTY
+VLLM_IMAGE=vllm/vllm-openai:latest
+VLLM_PORT=8000
+```
+
+## 6. 启动服务
+
+```bash
+docker compose --profile llm up -d --build
+docker compose --profile llm ps
+```
 
 查看日志：
 
@@ -103,7 +142,7 @@ docker compose --profile llm ps
 docker compose --profile llm logs -f --tail=200
 ```
 
-## 6. 健康检查与联通性
+## 7. 健康检查与联通性
 
 ```bash
 curl --connect-timeout 5 -sS -w "\nHTTP %{http_code}\n" http://127.0.0.1:9000/healthz
@@ -117,7 +156,7 @@ curl --connect-timeout 5 -sS -w "\nHTTP %{http_code}\n" \
 
 说明：vLLM 刚启动时偶发 `connection reset` 可重试，待模型预热完成后会稳定 200。
 
-## 7. 软件侧建议调用接口
+## 8. 软件侧建议调用接口
 
 优先调用 `POST /plan_engine_nodes`，该接口返回软件可直接消费的节点数组（当前不含 Decoder/Encoder）。
 
@@ -148,7 +187,7 @@ curl -X POST http://127.0.0.1:9000/plan_engine_nodes \
 - `TOOL_REGISTRY_MISSING`：工具无 node 映射
 - `INTERNAL_ERROR`：服务内部异常
 
-## 8. 通讯约定（软件侧）
+## 9. 通讯约定（软件侧）
 
 - 协议：HTTP/JSON
 - 鉴权：`Authorization: Bearer <API_TOKEN>`
@@ -158,21 +197,22 @@ curl -X POST http://127.0.0.1:9000/plan_engine_nodes \
 - 重试策略：
   - 连接重置/超时建议指数退避重试 1~2 次
 
-## 9. 上线前验收清单
+## 10. 上线前验收清单
 
 - `docker compose --profile llm ps` 两个服务均 `Up`
 - `/healthz` 返回 200
-- `/v1/models` 返回 200
+- `/v1/models` 返回 200，模型名为 `qwen2.5-3b-instruct`
 - `/plan_engine_nodes` 返回 `ok=true` 且 `nodes` 非空
+- `nvidia-smi` 中 vLLM 进程显存符合预期（默认约 5–7GB）
 - 软件侧能正确消费 `node_type + node_config`
 
-## 10. 已知限制
+## 11. 已知限制
 
 - 当前为“仅视频”服务，不处理图片请求
 - `nodes` 为处理节点数组，不自动拼装 Decoder/Encoder
 - 复杂节点覆盖还在持续扩展，建议软件侧对未知节点做兜底
 
-## 11. 项目结构与文件说明（当前版本）
+## 12. 项目结构与文件说明（当前版本）
 
 ```text
 .
