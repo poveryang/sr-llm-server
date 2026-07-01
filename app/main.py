@@ -1,12 +1,25 @@
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 
 from app.api.routes import router
 from app.config import get_settings
+
+
+class UnicodeJSONResponse(JSONResponse):
+    def render(self, content) -> bytes:
+        return json.dumps(
+            content,
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=None,
+            separators=(",", ":"),
+        ).encode("utf-8")
 
 
 def create_app() -> FastAPI:
@@ -28,9 +41,10 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="SR LLM Pipeline Planner",
-        description="HTTP service that converts natural language media processing requests into structured pipeline plans.",
+        description="HTTP service that converts natural language video processing requests into Web-compatible algo_configs plans.",
         version=settings.plan_version,
         lifespan=lifespan,
+        default_response_class=UnicodeJSONResponse,
     )
 
     @app.middleware("http")

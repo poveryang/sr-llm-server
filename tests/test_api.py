@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 import app.security as security_module
-import app.tool_registry as tool_registry_module
 from app.llm_client import LLMClientError
 from app.main import app
 
@@ -19,370 +18,302 @@ def test_healthz() -> None:
     assert response.json()["ok"] is True
 
 
-def test_plan_pipeline_video_sr_and_denoise() -> None:
+def test_plan_pdf_example_sd_to_1080p_with_denoise(monkeypatch) -> None:
+    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        raise LLMClientError(code="LLM_TIMEOUT", message="timeout", detail="test")
+
+    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_001",
             "media_type": "video",
-            "user_request": "视频超分两倍，并尽量降低噪声",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution", "video_denoise"],
+            "user_request": "将这个标清视频提升到1080p，并去除噪点",
+            "constraints": {"frame_width": 720, "frame_height": 576},
+            "available_tools": ["super_resolution", "denoise"],
         },
     )
 
     body = response.json()
     assert response.status_code == 200
     assert body["ok"] is True
-    assert body["plan"]["primary_goal"] == "super_resolution"
-    assert [step["tool"] for step in body["plan"]["pipeline"]] == [
-        "video_denoise",
-        "video_super_resolution",
-    ]
-    assert body["plan"]["pipeline"][1]["params"]["scale"] == 2
+    assert body["message"].startswith("已为你生成")
+    assert body["algo_configs"] == {
+        "sr_preference": "sr_flashvsr",
+        "SuperResolution": "sr576pT1080p",
+        "denoise_lnhq_coef": "medium",
+    }
+    assert body["output"] == {"container": "MP4"}
 
 
-def test_plan_pipeline_prefers_llm_valid_json(monkeypatch) -> None:
+def test_plan_prefers_llm_valid_json(monkeypatch) -> None:
     async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
         return """
         {
-          "task_type": "video_enhancement",
-          "primary_goal": "super_resolution",
-          "secondary_goals": ["denoise"],
-          "media_type": "video",
-          "pipeline": [
-            {
-              "step_id": 1,
-              "tool": "video_denoise",
-              "model": "",
-              "params": {},
-              "reason": "先去噪"
-            },
-            {
-              "step_id": 2,
-              "tool": "video_super_resolution",
-              "model": "",
-              "params": {"scale": 2},
-              "reason": "再超分"
-            }
-          ]
+          "algo_configs": {
+            "sr_preference": "sr_frame",
+            "SuperResolution": "sr1080pT2160p",
+            "denoise_lnhq_coef": "high"
+          },
+          "output": {"container": "MOV"}
         }
         """
 
     monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_llm_ok",
             "media_type": "video",
-            "user_request": "视频超分两倍并去噪",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution", "video_denoise"],
+            "user_request": "1080p 转 4K 并强力去噪",
+            "constraints": {},
+            "available_tools": ["super_resolution", "denoise"],
         },
     )
     body = response.json()
     assert response.status_code == 200
     assert body["ok"] is True
-    assert [step["tool"] for step in body["plan"]["pipeline"]] == [
-        "video_denoise",
-        "video_super_resolution",
-    ]
+    assert body["algo_configs"]["SuperResolution"] == "sr1080pT2160p"
+    assert body["algo_configs"]["denoise_lnhq_coef"] == "high"
+    assert body["output"]["container"] == "MOV"
 
 
-def test_plan_pipeline_llm_markdown_wrapped_json(monkeypatch) -> None:
-    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        return """```json
-{
-  "task_type": "video_enhancement",
-  "primary_goal": "super_resolution",
-  "secondary_goals": [],
-  "media_type": "video",
-  "pipeline": [
-    {"step_id": 1, "tool": "video_super_resolution", "model": "", "params": {"scale": 2}, "reason": "按需超分"}
-  ]
-}
-```"""
-
-    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
-    response = client.post(
-        "/plan_pipeline",
-        json={
-            "request_id": "req_llm_markdown",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
-        },
-    )
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert body["plan"]["pipeline"][0]["tool"] == "video_super_resolution"
-
-
-def test_plan_pipeline_llm_invalid_json_fallback(monkeypatch) -> None:
+def test_plan_llm_invalid_json_fallback(monkeypatch) -> None:
     async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
         return "{ not-a-valid-json"
 
     monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_llm_bad_json",
             "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
+            "user_request": "视频超分 4K",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
         },
     )
     body = response.json()
     assert response.status_code == 200
     assert body["ok"] is True
-    assert body["plan"]["pipeline"][0]["tool"] == "video_super_resolution"
+    assert body["algo_configs"]["SuperResolution"] == "sr1080pT2160p"
 
 
-def test_plan_pipeline_llm_unavailable_tool_then_no_available_tool(monkeypatch) -> None:
+def test_plan_strips_unavailable_feature_params(monkeypatch) -> None:
     async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
         return """
         {
-          "task_type": "video_enhancement",
-          "primary_goal": "super_resolution",
-          "secondary_goals": [],
-          "media_type": "video",
-          "pipeline": [
-            {
-              "step_id": 1,
-              "tool": "video_super_resolution",
-              "model": "",
-              "params": {"scale": 2},
-              "reason": "超分"
-            }
-          ]
+          "algo_configs": {
+            "sr_preference": "sr_frame",
+            "SuperResolution": "sr1080pT2160p",
+            "ColorGamut": "cgSdr2Hdr",
+            "cgHdr_convert_curve": "cgHdr_Hlg"
+          },
+          "output": {"container": "MP4"}
         }
         """
 
     monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
-            "request_id": "req_llm_bad_tool",
+            "request_id": "req_strip_hdr",
             "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_denoise"],
-        },
-    )
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is False
-    assert body["error"]["code"] == "NO_AVAILABLE_TOOL"
-
-
-def test_plan_pipeline_llm_timeout_fallback(monkeypatch) -> None:
-    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        raise LLMClientError(code="LLM_TIMEOUT", message="LLM 请求超时", detail="timeout")
-
-    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
-    response = client.post(
-        "/plan_pipeline",
-        json={
-            "request_id": "req_llm_timeout",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
+            "user_request": "1080p 转 4K 并转 HDR",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
         },
     )
     body = response.json()
     assert response.status_code == 200
     assert body["ok"] is True
-    assert body["plan"]["pipeline"][0]["tool"] == "video_super_resolution"
+    assert "ColorGamut" not in body["algo_configs"]
 
 
-def test_plan_pipeline_auth_required(monkeypatch) -> None:
+def test_plan_removes_contrast_when_hdr_present(monkeypatch) -> None:
+    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        return """
+        {
+          "algo_configs": {
+            "ColorGamut": "cgSdr2Hdr",
+            "cgHdr_convert_curve": "cgHdr_Hlg",
+            "contrast_factor": 10
+          },
+          "output": {"container": "MP4"}
+        }
+        """
+
+    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_hdr_no_contrast",
+            "media_type": "video",
+            "user_request": "SDR 转 HDR",
+            "constraints": {},
+            "available_tools": ["hdr_conversion", "color_adjustment"],
+        },
+    )
+    body = response.json()
+    assert body["ok"] is True
+    assert "contrast_factor" not in body["algo_configs"]
+    assert body["algo_configs"]["ColorGamut"] == "cgSdr2Hdr"
+
+
+def test_plan_customize_requires_even_resolution(monkeypatch) -> None:
+    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        return """
+        {
+          "algo_configs": {
+            "sr_preference": "sr_frame",
+            "SuperResolution": "customize",
+            "target_width": 2559,
+            "target_height": 1439
+          },
+          "output": {"container": "MP4"}
+        }
+        """
+
+    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_customize_even",
+            "media_type": "video",
+            "user_request": "自定义输出 2K",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
+        },
+    )
+    body = response.json()
+    assert body["ok"] is True
+    assert body["algo_configs"]["target_width"] == 2560
+    assert body["algo_configs"]["target_height"] == 1440
+
+
+def test_plan_dn_edvr_forbidden_without_resolution() -> None:
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_no_edvr",
+            "media_type": "video",
+            "user_request": "去噪并增强去噪",
+            "constraints": {},
+            "available_tools": ["denoise"],
+        },
+    )
+    body = response.json()
+    assert body["ok"] is True
+    assert "dn_edvr" not in body["algo_configs"]
+
+
+def test_plan_empty_plan_returns_false(monkeypatch) -> None:
+    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        return '{"algo_configs": {}, "output": {"container": "MP4"}}'
+
+    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_empty",
+            "media_type": "video",
+            "user_request": "随便处理一下",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
+        },
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["ok"] is False
+    assert body["error"]["code"] in ("EMPTY_PLAN", "UNSUPPORTED_REQUEST")
+
+
+def test_plan_missing_available_capability() -> None:
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_002",
+            "media_type": "video",
+            "user_request": "视频超分 4K",
+            "constraints": {},
+            "available_tools": ["denoise"],
+        },
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert body["ok"] is False
+    assert body["error"]["code"] == "UNSUPPORTED_REQUEST"
+
+
+def test_plan_llm_timeout_fallback(monkeypatch) -> None:
+    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
+        raise LLMClientError(code="LLM_TIMEOUT", message="LLM 请求超时", detail="timeout")
+
+    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
+    response = client.post(
+        "/plan",
+        json={
+            "request_id": "req_llm_timeout",
+            "media_type": "video",
+            "user_request": "视频超分 4K",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
+        },
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["ok"] is True
+    assert body["algo_configs"]["SuperResolution"] == "sr1080pT2160p"
+
+
+def test_plan_auth_required(monkeypatch) -> None:
     monkeypatch.setattr(
         security_module,
         "get_settings",
         lambda: SimpleNamespace(api_token="secret-token"),
     )
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_auth_required",
             "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
+            "user_request": "视频超分 4K",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
         },
     )
     assert response.status_code == 401
 
 
-def test_plan_pipeline_auth_optional_when_empty_token(monkeypatch) -> None:
+def test_plan_auth_optional_when_empty_token(monkeypatch) -> None:
     monkeypatch.setattr(
         security_module,
         "get_settings",
         lambda: SimpleNamespace(api_token=""),
     )
     response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_auth_optional",
             "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
+            "user_request": "视频超分 4K",
+            "constraints": {},
+            "available_tools": ["super_resolution"],
         },
     )
     assert response.status_code == 200
 
 
-def test_plan_pipeline_missing_tool() -> None:
+def test_plan_rejects_image_request() -> None:
     response = client.post(
-        "/plan_pipeline",
-        json={
-            "request_id": "req_002",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_denoise"],
-        },
-    )
-
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is False
-    assert body["error"]["code"] == "NO_AVAILABLE_TOOL"
-
-
-def test_plan_pipeline_selects_flashvsr_in_super_resolution_branch() -> None:
-    response = client.post(
-        "/plan_pipeline",
-        json={
-            "request_id": "req_flashvsr_pipeline",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["Node_FlashVSR"],
-        },
-    )
-
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert body["plan"]["pipeline"][0]["tool"] == "Node_FlashVSR"
-
-
-def test_plan_engine_nodes_video_sr_and_denoise() -> None:
-    response = client.post(
-        "/plan_engine_nodes",
-        json={
-            "request_id": "req_nodes_001",
-            "media_type": "video",
-            "user_request": "视频超分两倍，并尽量降低噪声",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution", "video_denoise"],
-        },
-    )
-
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert [node["tool"] for node in body["nodes"]] == [
-        "video_denoise",
-        "video_super_resolution",
-    ]
-    assert body["nodes"][1]["node_type"] == "Node_VSR"
-    assert body["nodes"][1]["node_config"]["scale"] == 2
-
-
-def test_plan_engine_nodes_supports_flashvsr() -> None:
-    response = client.post(
-        "/plan_engine_nodes",
-        json={
-            "request_id": "req_nodes_flashvsr",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["Node_FlashVSR"],
-        },
-    )
-
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert body["nodes"][0]["tool"] == "Node_FlashVSR"
-    assert body["nodes"][0]["node_type"] == "Node_FlashVSR"
-    assert body["nodes"][0]["node_config"]["scale"] == 2
-
-
-def test_plan_engine_nodes_llm_invalid_json_fallback(monkeypatch) -> None:
-    async def fake_complete_json(self, system_prompt: str, user_prompt: str) -> str:
-        return "{ not-a-valid-json"
-
-    monkeypatch.setattr("app.llm_client.LLMClient.complete_json", fake_complete_json)
-    response = client.post(
-        "/plan_engine_nodes",
-        json={
-            "request_id": "req_nodes_fallback",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
-        },
-    )
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is True
-    assert body["nodes"][0]["node_type"] == "Node_VSR"
-
-
-def test_plan_engine_nodes_registry_missing(monkeypatch) -> None:
-    monkeypatch.delitem(tool_registry_module.TOOL_REGISTRY, "video_super_resolution", raising=False)
-    response = client.post(
-        "/plan_engine_nodes",
-        json={
-            "request_id": "req_nodes_missing_registry",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
-        },
-    )
-    body = response.json()
-    assert response.status_code == 200
-    assert body["ok"] is False
-    assert body["error"]["code"] == "TOOL_REGISTRY_MISSING"
-
-
-def test_plan_engine_nodes_auth_required(monkeypatch) -> None:
-    monkeypatch.setattr(
-        security_module,
-        "get_settings",
-        lambda: SimpleNamespace(api_token="secret-token"),
-    )
-    response = client.post(
-        "/plan_engine_nodes",
-        json={
-            "request_id": "req_nodes_auth_required",
-            "media_type": "video",
-            "user_request": "视频超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
-        },
-    )
-    assert response.status_code == 401
-
-
-def test_plan_pipeline_rejects_image_request() -> None:
-    response = client.post(
-        "/plan_pipeline",
+        "/plan",
         json={
             "request_id": "req_image_not_supported",
             "media_type": "image",
             "user_request": "图片超分两倍",
-            "constraints": {"scale": 2},
-            "available_tools": ["video_super_resolution"],
+            "constraints": {},
+            "available_tools": ["super_resolution"],
         },
     )
     body = response.json()
@@ -391,19 +322,18 @@ def test_plan_pipeline_rejects_image_request() -> None:
     assert body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
 
 
-def test_plan_engine_nodes_rejects_image_semantic_request() -> None:
+def test_plan_rejects_image_semantic_request() -> None:
     response = client.post(
-        "/plan_engine_nodes",
+        "/plan",
         json={
-            "request_id": "req_nodes_image_not_supported",
+            "request_id": "req_image_semantic",
             "media_type": "unknown",
             "user_request": "请把这张图片变清晰一点",
             "constraints": {},
-            "available_tools": ["video_super_resolution"],
+            "available_tools": ["super_resolution"],
         },
     )
     body = response.json()
     assert response.status_code == 200
     assert body["ok"] is False
     assert body["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
-
