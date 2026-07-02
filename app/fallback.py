@@ -3,6 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from app.feature_registry import resolve_available_features
+from app.request_intent import (
+    has_positive_super_resolution_intent,
+    is_interpolation_only_request,
+    is_super_resolution_excluded,
+)
 from app.schemas import MediaType, PlanRequest
 from app.validators import PlannerError
 
@@ -16,15 +21,6 @@ FEATURE_KEYWORDS: dict[str, tuple[str, ...]] = {
         "8k",
         "2160",
         "4320",
-        "两倍",
-        "2倍",
-        "二倍",
-        "四倍",
-        "4倍",
-        "x2",
-        "2x",
-        "x4",
-        "4x",
         "清晰",
         "标清",
         "高清",
@@ -105,11 +101,18 @@ def _infer_media_type(payload: PlanRequest) -> MediaType:
 
 def _detect_features(user_request: str) -> list[str]:
     text = user_request.lower()
-    detected = [
-        feature
-        for feature, keywords in FEATURE_KEYWORDS.items()
-        if any(keyword in text for keyword in keywords)
-    ]
+    detected: list[str] = []
+    for feature, keywords in FEATURE_KEYWORDS.items():
+        if feature == "super_resolution":
+            if has_positive_super_resolution_intent(text):
+                detected.append(feature)
+            continue
+        if any(keyword in text for keyword in keywords):
+            detected.append(feature)
+    if (
+        is_interpolation_only_request(user_request) or is_super_resolution_excluded(user_request)
+    ) and "super_resolution" in detected:
+        detected.remove("super_resolution")
     order = list(FEATURE_KEYWORDS.keys())
     return [feature for feature in order if feature in detected]
 

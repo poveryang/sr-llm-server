@@ -10,6 +10,10 @@ from app.feature_registry import (
     PLATFORM_FORBIDDEN_KEYS,
     resolve_available_features,
 )
+from app.request_intent import (
+    is_interpolation_only_request,
+    is_super_resolution_excluded,
+)
 from app.schemas import AlgoConfigs, OutputConfig, PlanRequest, PlanResult
 from app.validators import PlannerError
 
@@ -85,6 +89,11 @@ def _sanitize_algo_configs(algo_raw: dict[str, Any], request: PlanRequest) -> di
 
     cleaned = _complete_partial_features(cleaned)
     cleaned = _apply_dependency_rules(cleaned, request)
+    if is_interpolation_only_request(request.user_request) or is_super_resolution_excluded(
+        request.user_request
+    ):
+        for key in FEATURE_PARAM_KEYS["super_resolution"]:
+            cleaned.pop(key, None)
     cleaned = {key: value for key, value in cleaned.items() if value is not None}
     return cleaned
 

@@ -12,6 +12,8 @@ from app.config import get_settings
 
 
 class UnicodeJSONResponse(JSONResponse):
+    media_type = "application/json; charset=utf-8"
+
     def render(self, content) -> bytes:
         return json.dumps(
             content,
